@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest import mock
 
 from companyos.config import ProviderConfig
 from companyos.errors import ProviderError, ProviderUnavailableError
@@ -18,6 +19,7 @@ from companyos.providers import (
     register_provider,
     resolve_provider,
 )
+from companyos.providers import anthropic as anthropic_module
 from companyos.providers.anthropic import AnthropicProvider
 from companyos.providers.openai import OpenAIProvider
 
@@ -108,6 +110,50 @@ class AnthropicParsingTest(unittest.TestCase):
         self.assertEqual(wire["role"], "user")
         self.assertEqual(wire["content"][0]["type"], "tool_result")
         self.assertEqual(wire["content"][0]["tool_use_id"], "tu_1")
+
+
+class AnthropicRequestTest(unittest.TestCase):
+    def _payload(self, messages, **kwargs) -> dict:
+        sent = {}
+
+        async def fake_post(url, payload, headers, **_):
+            sent.update(payload)
+            return {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+
+        provider = AnthropicProvider(ProviderConfig(name="anthropic"))
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), mock.patch.object(
+            anthropic_module, "post_json", fake_post
+        ):
+            support.run(provider.complete(system="s", messages=messages, **kwargs))
+        return sent
+
+    def test_temperature_is_sent_only_when_explicit(self) -> None:
+        self.assertNotIn("temperature", self._payload([Message("user", "hi")]))
+        self.assertEqual(self._payload([Message("user", "hi")], temperature=0.5)["temperature"], 0.5)
+
+    def test_tool_turn_is_replayed_and_results_share_one_message(self) -> None:
+        blocks = [
+            {"type": "thinking", "thinking": "", "signature": "sig"},
+            {"type": "tool_use", "id": "a", "name": "x", "input": {}},
+            {"type": "tool_use", "id": "b", "name": "x", "input": {}},
+        ]
+        provider = AnthropicProvider(ProviderConfig(name="anthropic"))
+        completion = provider._parse({"content": blocks, "stop_reason": "tool_use"})
+        wire = self._payload([
+            Message("user", "go"),
+            Message("assistant", "[tool use]", replay=completion.replay),
+            Message("tool", "1", tool_call_id="a"),
+            Message("tool", "2", tool_call_id="b"),
+        ])["messages"]
+        self.assertEqual(len(wire), 3)
+        self.assertEqual(wire[1]["content"], blocks)
+        self.assertEqual([b["tool_use_id"] for b in wire[2]["content"]], ["a", "b"])
+
+    def test_unusable_responses_raise(self) -> None:
+        provider = AnthropicProvider(ProviderConfig(name="anthropic"))
+        for reason in ("refusal", "max_tokens"):
+            with self.subTest(reason=reason), self.assertRaises(ProviderError):
+                provider._parse({"content": [], "stop_reason": reason})
 
 
 class OpenAIParsingTest(unittest.TestCase):

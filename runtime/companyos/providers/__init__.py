@@ -29,6 +29,8 @@ class Message:
     content: str
     name: str = ""
     tool_call_id: str = ""
+    #: The provider's own form of an assistant turn, replayed to it unchanged.
+    replay: Any = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,8 @@ class Completion:
     model: str = ""
     stop_reason: str = ""
     raw: Any = None
+    #: Passed back as ``Message.replay`` when a tool loop continues this turn.
+    replay: Any = None
 
     @property
     def wants_tools(self) -> bool:

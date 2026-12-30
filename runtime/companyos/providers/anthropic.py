@@ -5,16 +5,21 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from ..config import ProviderConfig
+from ..errors import ProviderError
 from ..models import Usage
 from . import Completion, Message, Provider, ToolCall, ToolSpec
 from ._http import post_json, require_key
 
 _API_VERSION = "2023-06-01"
 
+#: Thinking counts toward max_tokens, so a small cap can leave no room for the answer.
+_MIN_MAX_TOKENS = 16_000
+_HTTP_TIMEOUT_S = 600.0
+
 
 class AnthropicProvider(Provider):
     name = "anthropic"
-    default_model = "claude-sonnet-5"
+    default_model = "claude-opus-5-6"
 
     def __init__(self, config: ProviderConfig) -> None:
         super().__init__(config)
@@ -37,10 +42,13 @@ class AnthropicProvider(Provider):
     ) -> Completion:
         payload: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max_tokens or self.config.max_tokens,
-            "temperature": self.config.temperature if temperature is None else temperature,
-            "messages": [self._message(m) for m in messages],
+            "max_tokens": max_tokens or max(self.config.max_tokens, _MIN_MAX_TOKENS),
+            "messages": self._messages(messages),
         }
+        # Current Claude models reject sampling parameters, so the configured
+        # default is not sent; only an explicit per-call value is.
+        if temperature is not None:
+            payload["temperature"] = temperature
         if system:
             payload["system"] = system
         if tools:
@@ -62,8 +70,23 @@ class AnthropicProvider(Provider):
                 "x-api-key": require_key(self.api_key_env, self.name),
                 "anthropic-version": _API_VERSION,
             },
+            timeout=_HTTP_TIMEOUT_S,
         )
         return self._parse(data)
+
+    @classmethod
+    def _messages(cls, messages: list[Message]) -> list[dict]:
+        """Wire messages, with one turn's tool results in a single user message."""
+        wire: list[dict] = []
+        previous = ""
+        for message in messages:
+            item = cls._message(message)
+            if message.role == "tool" and previous == "tool":
+                wire[-1]["content"].extend(item["content"])
+            else:
+                wire.append(item)
+            previous = message.role
+        return wire
 
     @staticmethod
     def _message(message: Message) -> dict:
@@ -78,6 +101,8 @@ class AnthropicProvider(Provider):
                     }
                 ],
             }
+        if message.role == "assistant" and message.replay:
+            return {"role": "assistant", "content": message.replay}
         return {"role": message.role, "content": message.content}
 
     def _parse(self, data: dict) -> Completion:
@@ -94,6 +119,11 @@ class AnthropicProvider(Provider):
                         arguments=block.get("input", {}) or {},
                     )
                 )
+        stop_reason = data.get("stop_reason", "")
+        if stop_reason == "refusal":
+            raise ProviderError("the model declined this request (stop_reason: refusal)")
+        if stop_reason == "max_tokens" and (tool_calls or not any(text_parts)):
+            raise ProviderError("the response hit max_tokens before it was usable")
         usage = data.get("usage", {})
         return Completion(
             text="\n".join(p for p in text_parts if p).strip(),
@@ -103,6 +133,7 @@ class AnthropicProvider(Provider):
             ),
             provider=self.name,
             model=data.get("model", self.model),
-            stop_reason=data.get("stop_reason", ""),
+            stop_reason=stop_reason,
             raw=data,
+            replay=data.get("content"),
         )
