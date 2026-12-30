@@ -180,7 +180,9 @@ class AgentInstance:
                 result.output = completion.text
                 return
 
-            messages.append(Message("assistant", completion.text or "[tool use]"))
+            messages.append(
+                Message("assistant", completion.text or "[tool use]", replay=completion.replay)
+            )
             for call in completion.tool_calls:
                 messages.append(
                     Message(

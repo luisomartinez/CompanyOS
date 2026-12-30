@@ -237,7 +237,7 @@ The orchestrator talks to one interface and never to a vendor SDK.
 | `local` | Any OpenAI-compatible server — Ollama, vLLM, LM Studio — via `--base-url` |
 
 ```bash
-python -m companyos run "..." --provider anthropic --model claude-sonnet-5
+python -m companyos run "..." --provider anthropic --model claude-opus-5-6
 python -m companyos run "..." --provider local --base-url http://localhost:11434/v1
 ```
 
@@ -283,7 +283,7 @@ Configuration can also come from a `companyos.json` at the repository root:
 
 ```json
 {
-  "provider": { "name": "anthropic", "model": "claude-sonnet-5" },
+  "provider": { "name": "anthropic", "model": "claude-opus-5-6" },
   "limits":   { "max_agents": 8, "max_parallel": 3 },
   "denied_tools": ["shell", "write_file", "http_request", "remember"]
 }
